@@ -23,7 +23,8 @@ Future<void> main() async {
   final storage = StorageService();
   await storage.init();
 
-  final obdService = ObdService();
+  final obdService = ObdService()
+    ..setProtocolPreference(storage.obdProtocolPreference);
   final alertService = AlertService();
 
   runApp(

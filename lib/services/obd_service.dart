@@ -15,6 +15,48 @@ import 'obd_parser.dart';
 
 enum ObdConnectionMode { disconnected, connecting, classicSpp, ble, demo }
 
+/// Manual / automatic CAN protocol preference tuned for 2009/2010 Civic R16A (`var.2`).
+enum ObdProtocolPreference {
+  auto,
+  can11BitAtsp6,
+  can29BitAtsp7,
+}
+
+extension ObdProtocolPreferenceX on ObdProtocolPreference {
+  String get shortLabel {
+    switch (this) {
+      case ObdProtocolPreference.auto:
+        return 'Auto';
+      case ObdProtocolPreference.can11BitAtsp6:
+        return 'CAN 11-bit ATSP6';
+      case ObdProtocolPreference.can29BitAtsp7:
+        return 'CAN 29-bit ATSP7';
+    }
+  }
+
+  String get displayLabel {
+    switch (this) {
+      case ObdProtocolPreference.auto:
+        return 'Auto (ATSP6 → ATSP7 → ATSP0)';
+      case ObdProtocolPreference.can11BitAtsp6:
+        return 'CAN 11-bit 500k (ATSP6)';
+      case ObdProtocolPreference.can29BitAtsp7:
+        return 'CAN 29-bit 500k (ATSP7)';
+    }
+  }
+
+  List<String> get candidates {
+    switch (this) {
+      case ObdProtocolPreference.auto:
+        return const ['ATSP6', 'ATSP7', 'ATSP0'];
+      case ObdProtocolPreference.can11BitAtsp6:
+        return const ['ATSP6'];
+      case ObdProtocolPreference.can29BitAtsp7:
+        return const ['ATSP7'];
+    }
+  }
+}
+
 class ObdConnectionStateInfo {
   final ObdConnectionMode mode;
   final String deviceName;
@@ -53,6 +95,16 @@ class ObdDeviceDescriptor {
   });
 }
 
+/// Optional transport seam used in unit tests to verify prompt queuing,
+/// Civic `var.2` CAN init fallback, resilient polling, and backoff timing.
+@visibleForTesting
+abstract class ObdTestTransport {
+  Stream<String> get onData;
+  Stream<void> get onDisconnected;
+  Future<void> write(String payload);
+  Future<void> close();
+}
+
 /// Dual-mode strictly READ-ONLY OBD2 manager.
 ///
 /// Supports BOTH Bluetooth Classic (SPP) and Bluetooth Low Energy (BLE)
@@ -62,8 +114,40 @@ class ObdService {
   static const int maxChartPoints = 50;
   static const int _maxReconnectAttempts = 5;
 
-  final fbc.FlutterBluetoothClassic _classic = fbc.FlutterBluetoothClassic();
+  /// Reconnect backoff schedule (seconds) for genuine SPP/BLE socket drops.
+  static const List<int> reconnectBackoffSeconds = [3, 5, 10];
+
+  /// Inter-command pacing during ELM327 / Vgate iCar2 BT3.0 initialization.
+  static const Duration _initInterCommandDelay = Duration(milliseconds: 125);
+  static const Duration _pollInterCommandDelay = Duration(milliseconds: 25);
+  static const Duration _atzTimeout = Duration(milliseconds: 5000);
+  static const Duration _initCmdTimeout = Duration(milliseconds: 2500);
+  static const Duration _protocolCheckTimeout = Duration(milliseconds: 3500);
+  static const Duration _defaultCmdTimeout = Duration(milliseconds: 3000);
+  static const Duration _pollCmdTimeout = Duration(milliseconds: 2500);
+  static const Duration _sppHandshakeTimeout = Duration(seconds: 12);
+  static const Duration _sppStreamReadyDelay = Duration(milliseconds: 300);
+
+  static const List<String> civicVar2InitSequence = [
+    'ATZ',
+    'ATE0',
+    'ATL0',
+    'ATS0',
+    'ATH0',
+    'ATAT1',
+    'ATST96',
+  ];
+
+  final fbc.FlutterBluetoothClassic? _classicOverride;
+  fbc.FlutterBluetoothClassic? _classicLazy;
+  fbc.FlutterBluetoothClassic get _classic =>
+      _classicOverride ?? (_classicLazy ??= fbc.FlutterBluetoothClassic());
+
   final ObdDemoSimulator _simulator = ObdDemoSimulator();
+  final ObdTestTransport? _testTransport;
+  final Duration _initDelay;
+  final Duration _atzSettleDelay;
+  final Duration _pollDelay;
 
   final ValueNotifier<TelemetrySnapshot> telemetryNotifier =
       ValueNotifier<TelemetrySnapshot>(TelemetrySnapshot.empty());
@@ -73,6 +157,8 @@ class ObdService {
   );
   final ValueNotifier<Set<int>> supportedPidsNotifier =
       ValueNotifier<Set<int>>(_defaultAllCivicPids);
+  final ValueNotifier<ObdProtocolPreference> protocolPreferenceNotifier =
+      ValueNotifier<ObdProtocolPreference>(ObdProtocolPreference.auto);
 
   final StreamController<TelemetrySnapshot> _telemetryController =
       StreamController<TelemetrySnapshot>.broadcast();
@@ -97,18 +183,24 @@ class ObdService {
   StreamSubscription<List<int>>? _bleNotifySub;
   StreamSubscription<fbp.BluetoothConnectionState>? _bleConnSub;
 
-  // Response accumulation & command serialization
+  // Test transport state
+  StreamSubscription<String>? _testDataSub;
+  StreamSubscription<void>? _testDisconnectSub;
+
+  // Response accumulation & strict prompt-based command serialization
   final StringBuffer _rxBuffer = StringBuffer();
   Completer<String>? _pendingCompleter;
   Future<void> _commandChain = Future.value();
 
-  // Polling & reconnect
+  // Polling, init guard, epoch tracking & reconnect
   Timer? _demoTimer;
   Timer? _pollTimer;
   Timer? _reconnectTimer;
   bool _isPolling = false;
+  bool _isInitializing = false;
   int _pollCycle = 0;
   int _reconnectAttempts = 0;
+  int _connectionEpoch = 0;
   bool _userDisconnected = true;
   ObdDeviceDescriptor? _lastDevice;
   bool _disposed = false;
@@ -117,6 +209,31 @@ class ObdService {
     0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E,
     0x0F, 0x10, 0x11, 0x14, 0x15, 0x1F, 0x21, 0x31,
   };
+
+  ObdService({
+    fbc.FlutterBluetoothClassic? classic,
+    @visibleForTesting this._testTransport,
+    @visibleForTesting Duration? initInterCommandDelay,
+    @visibleForTesting Duration? atzSettleDelay,
+    @visibleForTesting Duration? pollInterCommandDelay,
+  })  : _classicOverride = classic,
+        _initDelay = initInterCommandDelay ?? _initInterCommandDelay,
+        _atzSettleDelay = atzSettleDelay ?? const Duration(milliseconds: 400),
+        _pollDelay = pollInterCommandDelay ?? _pollInterCommandDelay;
+
+  /// Computes the reconnect backoff delay for zero-based [attemptIndex] (`3s`, `5s`, `10s`).
+  static Duration backoffForAttempt(int attemptIndex) {
+    final idx = math.min(
+      math.max(0, attemptIndex),
+      reconnectBackoffSeconds.length - 1,
+    );
+    return Duration(seconds: reconnectBackoffSeconds[idx]);
+  }
+
+  /// Updates the preferred CAN protocol (`Auto`, `ATSP6`, or `ATSP7`).
+  void setProtocolPreference(ObdProtocolPreference preference) {
+    protocolPreferenceNotifier.value = preference;
+  }
 
   /// Returns `true` if a PID should be shown in UI (auto-hides unsupported PIDs).
   bool isPidSupported(int? pid) {
@@ -228,9 +345,60 @@ class ObdService {
     } catch (_) {}
   }
 
-  /// Connects to a paired Classic SPP ELM327 / Vgate iCar2 adapter.
+  /// Attaches an injected [ObdTestTransport] and runs Civic `var.2` initialization.
+  @visibleForTesting
+  Future<bool> connectTestTransport({
+    String deviceName = 'V-LINK (Test)',
+    String deviceAddress = '00:11:22:33:44:55',
+    bool startPolling = true,
+  }) async {
+    final transport = _testTransport;
+    if (transport == null) return false;
+
+    await _stopAllTransports(markUserDisconnected: false);
+    final epoch = _connectionEpoch;
+    _lastDevice = ObdDeviceDescriptor(
+      name: deviceName,
+      address: deviceAddress,
+      isBle: false,
+    );
+    _userDisconnected = false;
+
+    _testDataSub = transport.onData.listen((chunk) {
+      if (epoch == _connectionEpoch) {
+        _onRawChunk(chunk);
+      }
+    });
+    _testDisconnectSub = transport.onDisconnected.listen((_) {
+      if (epoch == _connectionEpoch) {
+        _handleUnexpectedDisconnect(epoch);
+      }
+    });
+
+    connectionNotifier.value = ObdConnectionStateInfo(
+      mode: ObdConnectionMode.classicSpp,
+      deviceName: deviceName,
+      deviceAddress: deviceAddress,
+      statusMessage: 'Initializing Civic CAN...',
+    );
+
+    await _initializeElm327(epoch);
+    if (epoch != _connectionEpoch || _disposed) return false;
+    _reconnectAttempts = 0;
+    if (startPolling) {
+      _startPollingLoop(epoch);
+    }
+    return true;
+  }
+
+  /// Connects to a paired Classic SPP ELM327 / Vgate iCar2 (`V-LINK`) adapter.
+  ///
+  /// Waits for the native RFCOMM `onConnectionChanged(isConnected: true)` event
+  /// PLUS a short stream-ready settle delay before transmitting `ATZ`, eliminating
+  /// the `Connected / Disconnected` race in `flutter_bluetooth_classic_serial`.
   Future<bool> connectClassic(ObdDeviceDescriptor device) async {
     await _stopAllTransports(markUserDisconnected: false);
+    final epoch = _connectionEpoch;
     _lastDevice = device;
     _userDisconnected = false;
 
@@ -241,42 +409,95 @@ class ObdService {
       statusMessage: 'Connecting SPP...',
     );
 
+    final handshakeCompleter = Completer<bool>();
+    final targetAddr = device.address.toUpperCase();
+    bool handshakeDone = false;
+
     try {
-      _classicDataSub?.cancel();
+      // Subscribe BEFORE invoking connect() so we never miss the native event.
       _classicDataSub = _classic.onDataReceived.listen((event) {
+        if (epoch != _connectionEpoch) return;
+        final evAddr = event.deviceAddress.toUpperCase();
+        if (evAddr.isNotEmpty && evAddr != targetAddr) return;
         _onRawChunk(utf8.decode(event.data, allowMalformed: true));
       });
 
-      _classicConnSub?.cancel();
       _classicConnSub = _classic.onConnectionChanged.listen((state) {
+        if (epoch != _connectionEpoch) return;
+        final evAddr = state.deviceAddress.toUpperCase();
+        if (evAddr.isNotEmpty && evAddr != targetAddr) return;
+
+        if (!handshakeDone) {
+          if (state.isConnected) {
+            handshakeDone = true;
+            if (!handshakeCompleter.isCompleted) {
+              handshakeCompleter.complete(true);
+            }
+          } else {
+            handshakeDone = true;
+            if (!handshakeCompleter.isCompleted) {
+              handshakeCompleter.complete(false);
+            }
+          }
+          return;
+        }
+
         if (!state.isConnected &&
             connectionNotifier.value.mode == ObdConnectionMode.classicSpp) {
-          _handleUnexpectedDisconnect();
+          _handleUnexpectedDisconnect(epoch);
         }
       });
 
-      final ok = await _classic.connect(device.address);
-      if (!ok) {
-        await disconnect();
+      final initiated = await _classic.connect(device.address);
+      if (!initiated) {
+        if (epoch == _connectionEpoch) {
+          connectionNotifier.value = const ObdConnectionStateInfo(
+            mode: ObdConnectionMode.disconnected,
+            statusMessage: 'SPP connect rejected',
+          );
+        }
         return false;
       }
+
+      // Wait for real RFCOMM socket establishment.
+      final socketReady = await handshakeCompleter.future.timeout(
+        _sppHandshakeTimeout,
+        onTimeout: () => false,
+      );
+
+      if (epoch != _connectionEpoch || _disposed) return false;
+      if (!socketReady) {
+        _handleUnexpectedDisconnect(epoch);
+        return false;
+      }
+
+      // Give native ConnectTask time to assign inputStream/outputStream & enter readData().
+      await Future<void>.delayed(_sppStreamReadyDelay);
+      if (epoch != _connectionEpoch || _disposed) return false;
 
       connectionNotifier.value = ObdConnectionStateInfo(
         mode: ObdConnectionMode.classicSpp,
         deviceName: device.name,
         deviceAddress: device.address,
-        statusMessage: 'Initializing ELM327...',
+        statusMessage: 'Initializing Civic CAN...',
       );
 
-      await _initializeElm327();
+      await _initializeElm327(epoch);
+      if (epoch != _connectionEpoch || _disposed) return false;
+
       _reconnectAttempts = 0;
-      _startPollingLoop();
+      _startPollingLoop(epoch);
       return true;
     } catch (e) {
-      connectionNotifier.value = ObdConnectionStateInfo(
-        mode: ObdConnectionMode.disconnected,
-        statusMessage: 'SPP failed: $e',
-      );
+      if (epoch == _connectionEpoch && !_disposed) {
+        connectionNotifier.value = ObdConnectionStateInfo(
+          mode: ObdConnectionMode.disconnected,
+          deviceName: device.name,
+          deviceAddress: device.address,
+          statusMessage: 'SPP failed: $e',
+        );
+        _handleUnexpectedDisconnect(epoch);
+      }
       return false;
     }
   }
@@ -284,6 +505,7 @@ class ObdService {
   /// Connects to a BLE ELM327 / Vgate iCar2 adapter (strictly data GATT only).
   Future<bool> connectBle(ObdDeviceDescriptor device) async {
     await _stopAllTransports(markUserDisconnected: false);
+    final epoch = _connectionEpoch;
     _lastDevice = device;
     _userDisconnected = false;
 
@@ -303,13 +525,14 @@ class ObdService {
         license: fbp.License.nonprofit,
         timeout: const Duration(seconds: 15),
       );
+      if (epoch != _connectionEpoch || _disposed) return false;
       _bleDevice = bleDev;
 
-      _bleConnSub?.cancel();
       _bleConnSub = bleDev.connectionState.listen((state) {
+        if (epoch != _connectionEpoch) return;
         if (state == fbp.BluetoothConnectionState.disconnected &&
             connectionNotifier.value.mode == ObdConnectionMode.ble) {
-          _handleUnexpectedDisconnect();
+          _handleUnexpectedDisconnect(epoch);
         }
       });
 
@@ -317,10 +540,12 @@ class ObdService {
       final matched = _findElmBleCharacteristics(services);
       if (matched == null) {
         await bleDev.disconnect();
-        connectionNotifier.value = const ObdConnectionStateInfo(
-          mode: ObdConnectionMode.disconnected,
-          statusMessage: 'No compatible ELM327 GATT service found',
-        );
+        if (epoch == _connectionEpoch) {
+          connectionNotifier.value = const ObdConnectionStateInfo(
+            mode: ObdConnectionMode.disconnected,
+            statusMessage: 'No compatible ELM327 GATT service found',
+          );
+        }
         return false;
       }
 
@@ -328,8 +553,8 @@ class ObdService {
       _bleWriteChar = matched.write;
 
       await _bleNotifyChar!.setNotifyValue(true);
-      _bleNotifySub?.cancel();
       _bleNotifySub = _bleNotifyChar!.onValueReceived.listen((bytes) {
+        if (epoch != _connectionEpoch) return;
         _onRawChunk(utf8.decode(bytes, allowMalformed: true));
       });
 
@@ -337,18 +562,24 @@ class ObdService {
         mode: ObdConnectionMode.ble,
         deviceName: device.name,
         deviceAddress: device.address,
-        statusMessage: 'Initializing ELM327...',
+        statusMessage: 'Initializing Civic CAN...',
       );
 
-      await _initializeElm327();
+      await _initializeElm327(epoch);
+      if (epoch != _connectionEpoch || _disposed) return false;
+
       _reconnectAttempts = 0;
-      _startPollingLoop();
+      _startPollingLoop(epoch);
       return true;
     } catch (e) {
-      connectionNotifier.value = ObdConnectionStateInfo(
-        mode: ObdConnectionMode.disconnected,
-        statusMessage: 'BLE failed: $e',
-      );
+      if (epoch == _connectionEpoch && !_disposed) {
+        connectionNotifier.value = ObdConnectionStateInfo(
+          mode: ObdConnectionMode.disconnected,
+          deviceName: device.name,
+          deviceAddress: device.address,
+          statusMessage: 'BLE failed: $e',
+        );
+      }
       return false;
     }
   }
@@ -388,17 +619,25 @@ class ObdService {
     return null;
   }
 
-  /// Sends a strictly validated READ-ONLY command and waits for ELM327 `>`.
+  /// Sends a strictly validated READ-ONLY command through the serialized `>` prompt queue.
+  ///
+  /// Never transmits a subsequent command until the previous response ends with `>`
+  /// (or hits [timeout]), followed by [postDelay]. Timeouts and `NO DATA` / `?` / `STOPPED`
+  /// responses never close the Bluetooth socket; only genuine I/O write errors do.
   Future<String> sendReadOnlyCommand(
     String rawCommand, {
-    Duration timeout = const Duration(seconds: 3),
+    Duration? timeout,
+    Duration postDelay = Duration.zero,
   }) {
     // Hard safety guard before queuing or transmitting anything!
     final safeCommand = ObdCommandGuard.assertReadOnly(rawCommand);
+    final effectiveTimeout = timeout ??
+        (safeCommand == 'ATZ' ? _atzTimeout : _defaultCmdTimeout);
+    final queuedEpoch = _connectionEpoch;
 
     final completer = Completer<String>();
     _commandChain = _commandChain.then((_) async {
-      if (_disposed) {
+      if (_disposed || queuedEpoch != _connectionEpoch) {
         completer.complete('');
         return;
       }
@@ -411,11 +650,14 @@ class ObdService {
       }
 
       _rxBuffer.clear();
-      _pendingCompleter = Completer<String>();
+      final cmdCompleter = Completer<String>();
+      _pendingCompleter = cmdCompleter;
 
       try {
         final payload = '$safeCommand\r';
-        if (mode == ObdConnectionMode.classicSpp) {
+        if (_testTransport != null) {
+          await _testTransport.write(payload);
+        } else if (mode == ObdConnectionMode.classicSpp) {
           await _classic.sendString(payload);
         } else if (mode == ObdConnectionMode.ble && _bleWriteChar != null) {
           final bytes = utf8.encode(payload);
@@ -424,84 +666,235 @@ class ObdService {
             withoutResponse: _bleWriteChar!.properties.writeWithoutResponse &&
                 !_bleWriteChar!.properties.write,
           );
+        } else {
+          completer.complete('');
+          return;
         }
-
-        final response = await _pendingCompleter!.future.timeout(
-          timeout,
-          onTimeout: () => _rxBuffer.toString(),
-        );
-        completer.complete(response);
-      } catch (e) {
-        completer.complete('');
-      } finally {
+      } catch (_) {
+        // Genuine transport / socket write failure — trigger reconnect for this epoch.
+        if (!cmdCompleter.isCompleted) cmdCompleter.complete('');
         _pendingCompleter = null;
+        completer.complete('');
+        if (queuedEpoch == _connectionEpoch) {
+          _handleUnexpectedDisconnect(queuedEpoch);
+        }
+        return;
       }
+
+      String response;
+      try {
+        response = await cmdCompleter.future.timeout(
+          effectiveTimeout,
+          onTimeout: () {
+            final partial = _rxBuffer.toString();
+            _rxBuffer.clear();
+            return partial;
+          },
+        );
+      } finally {
+        if (identical(_pendingCompleter, cmdCompleter)) {
+          _pendingCompleter = null;
+        }
+      }
+
+      if (postDelay > Duration.zero &&
+          !_disposed &&
+          queuedEpoch == _connectionEpoch) {
+        await Future<void>.delayed(postDelay);
+      }
+
+      completer.complete(response);
     });
 
     return completer.future;
   }
 
   void _onRawChunk(String chunk) {
-    _rxBuffer.write(chunk);
-    if (chunk.contains('>')) {
+    if (chunk.isEmpty) return;
+    final sanitized = chunk.replaceAll('\x00', '');
+    if (sanitized.isEmpty) return;
+
+    _rxBuffer.write(sanitized);
+    if (_rxBuffer.toString().contains('>')) {
       final full = _rxBuffer.toString();
       _rxBuffer.clear();
-      if (_pendingCompleter != null && !_pendingCompleter!.isCompleted) {
-        _pendingCompleter!.complete(full);
+      final pending = _pendingCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.complete(full);
       }
     }
   }
 
-  Future<void> _initializeElm327() async {
-    resetSessionStats();
-    const initSequence = ['ATZ', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATSP0'];
-    for (final cmd in initSequence) {
-      await sendReadOnlyCommand(
+  /// Sends an init AT command with up to 2 attempts if empty/unprompted.
+  Future<String> _sendInitCommandWithRetry(
+    String cmd, {
+    required Duration timeout,
+    required int epoch,
+  }) async {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      if (_disposed || epoch != _connectionEpoch) return '';
+      final raw = await sendReadOnlyCommand(
         cmd,
-        timeout: Duration(milliseconds: cmd == 'ATZ' ? 2500 : 1200),
+        timeout: timeout,
+        postDelay: _initDelay,
       );
-      if (cmd == 'ATZ') {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+      final upper = raw.toUpperCase();
+      if (upper.contains('>') || upper.contains('OK') || upper.contains('ELM')) {
+        return raw;
+      }
+      if (attempt == 0 && !_disposed && epoch == _connectionEpoch) {
+        await Future<void>.delayed(_initDelay);
       }
     }
-
-    final protoRaw = await sendReadOnlyCommand('ATDP');
-    final proto = ObdParser.cleanResponse(protoRaw);
-
-    // Query supported PID bitmasks (01 00 & 01 20) to auto-hide unsupported PIDs
-    final supported = <int>{};
-    final mask00 = await sendReadOnlyCommand('01 00', timeout: const Duration(seconds: 4));
-    supported.addAll(ObdParser.parseSupportedPids(mask00, 0x00));
-    if (supported.contains(0x20)) {
-      final mask20 = await sendReadOnlyCommand('01 20');
-      supported.addAll(ObdParser.parseSupportedPids(mask20, 0x20));
-    }
-
-    if (supported.isNotEmpty) {
-      supportedPidsNotifier.value = supported;
-    }
-
-    final current = connectionNotifier.value;
-    connectionNotifier.value = ObdConnectionStateInfo(
-      mode: current.mode,
-      deviceName: current.deviceName,
-      deviceAddress: current.deviceAddress,
-      statusMessage: 'OBD2 CONNECTED',
-      protocol: proto.isEmpty ? 'AUTO' : proto,
-    );
+    return '';
   }
 
-  void _startPollingLoop() {
+  bool _isValid0100Response(String raw) {
+    final cleaned = ObdParser.cleanResponse(raw);
+    if (cleaned.isEmpty ||
+        cleaned.contains('NODATA') ||
+        cleaned.contains('ERROR') ||
+        cleaned.contains('UNABLETOCONNECT') ||
+        cleaned.contains('CANERROR') ||
+        cleaned.contains('?')) {
+      return false;
+    }
+    return ObdParser.parseSupportedPids(raw, 0x00).isNotEmpty ||
+        cleaned.contains('4100');
+  }
+
+  /// Re-applies the Honda Civic `var.2` init & protocol preference on an active link.
+  Future<void> reinitializeProtocol() async {
+    if (!connectionNotifier.value.isRealHardware || _isInitializing) return;
+    await _initializeElm327(_connectionEpoch);
+  }
+
+  /// Honda Civic 8th Gen (`var.2`) CAN initialization & protocol fallback:
+  /// `ATZ -> ATE0 -> ATL0 -> ATS0 -> ATH0 -> ATAT1 -> ATST96`
+  /// then tries `ATSP6` -> `ATSP7` -> `ATSP0` (per [protocolPreferenceNotifier]),
+  /// verifying each candidate with `0100`.
+  Future<void> _initializeElm327(int epoch) async {
+    _isInitializing = true;
+    try {
+      resetSessionStats();
+      _rxBuffer.clear();
+
+      for (final cmd in civicVar2InitSequence) {
+        if (_disposed || epoch != _connectionEpoch) return;
+        await _sendInitCommandWithRetry(
+          cmd,
+          timeout: cmd == 'ATZ' ? _atzTimeout : _initCmdTimeout,
+          epoch: epoch,
+        );
+        if (cmd == 'ATZ' && !_disposed && epoch == _connectionEpoch) {
+          await Future<void>.delayed(_atzSettleDelay);
+        }
+      }
+
+      if (_disposed || epoch != _connectionEpoch) return;
+
+      final candidates = protocolPreferenceNotifier.value.candidates;
+      final supported = <int>{};
+      String matchedProtocolCmd = candidates.first;
+      bool ecuResponded = false;
+
+      for (final protoCmd in candidates) {
+        if (_disposed || epoch != _connectionEpoch) return;
+
+        final cur = connectionNotifier.value;
+        connectionNotifier.value = ObdConnectionStateInfo(
+          mode: cur.mode,
+          deviceName: cur.deviceName,
+          deviceAddress: cur.deviceAddress,
+          statusMessage: 'Trying $protoCmd...',
+          protocol: protoCmd,
+        );
+
+        await sendReadOnlyCommand(
+          protoCmd,
+          timeout: _initCmdTimeout,
+          postDelay: _initDelay,
+        );
+
+        final mask00 = await sendReadOnlyCommand(
+          '0100',
+          timeout: _protocolCheckTimeout,
+          postDelay: _initDelay,
+        );
+
+        if (_isValid0100Response(mask00)) {
+          supported.addAll(ObdParser.parseSupportedPids(mask00, 0x00));
+          matchedProtocolCmd = protoCmd;
+          ecuResponded = true;
+          break;
+        }
+      }
+
+      if (_disposed || epoch != _connectionEpoch) return;
+
+      if (supported.contains(0x20)) {
+        final mask20 = await sendReadOnlyCommand(
+          '0120',
+          timeout: _defaultCmdTimeout,
+          postDelay: _initDelay,
+        );
+        supported.addAll(ObdParser.parseSupportedPids(mask20, 0x20));
+      }
+
+      if (supported.isNotEmpty) {
+        supportedPidsNotifier.value = supported;
+      }
+
+      final protoRaw = await sendReadOnlyCommand(
+        'ATDP',
+        timeout: _initCmdTimeout,
+        postDelay: _initDelay,
+      );
+      final protoDesc = ObdParser.cleanResponse(protoRaw)
+          .replaceAll('AUTO,', '')
+          .replaceAll('AUTO', '')
+          .trim();
+
+      if (_disposed || epoch != _connectionEpoch) return;
+
+      final current = connectionNotifier.value;
+      connectionNotifier.value = ObdConnectionStateInfo(
+        mode: current.mode,
+        deviceName: current.deviceName,
+        deviceAddress: current.deviceAddress,
+        statusMessage: ecuResponded
+            ? 'OBD2 CONNECTED'
+            : 'OBD2 CONNECTED (Waiting ECU)',
+        protocol: protoDesc.isEmpty ? matchedProtocolCmd : protoDesc,
+      );
+    } finally {
+      if (epoch == _connectionEpoch) {
+        _isInitializing = false;
+      }
+    }
+  }
+
+  void _startPollingLoop(int epoch) {
     _pollTimer?.cancel();
     _pollCycle = 0;
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 350), (_) {
-      if (_isPolling || _disposed) return;
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
+      if (_isPolling || _isInitializing || _disposed) return;
+      if (epoch != _connectionEpoch) {
+        _pollTimer?.cancel();
+        return;
+      }
       _pollOnce();
     });
   }
 
+  /// Executes a single resilient polling cycle.
+  /// Any `NO DATA`, `?`, `STOPPED`, or timeout simply skips that PID without
+  /// disconnecting the SPP/BLE socket.
+  @visibleForTesting
+  Future<void> pollOnceForTest() => _pollOnce();
+
   Future<void> _pollOnce() async {
-    if (!connectionNotifier.value.isRealHardware) return;
+    if (!connectionNotifier.value.isRealHardware || _isInitializing) return;
     _isPolling = true;
     try {
       final prev = telemetryNotifier.value;
@@ -523,68 +916,62 @@ class ObdService {
       int? milDist = prev.milDistanceKm;
       int? clearDist = prev.sinceClearDistanceKm;
 
+      Future<String> pollCmd(String cmd) => sendReadOnlyCommand(
+            cmd,
+            timeout: _pollCmdTimeout,
+            postDelay: _pollDelay,
+          );
+
       // Priority fast PIDs every cycle
       if (isPidSupported(0x0C)) {
-        rpm = ObdParser.parseRpm(await sendReadOnlyCommand('01 0C')) ?? rpm;
+        rpm = ObdParser.parseRpm(await pollCmd('010C')) ?? rpm;
       }
       if (isPidSupported(0x0D)) {
-        speed = ObdParser.parseSpeed(await sendReadOnlyCommand('01 0D')) ?? speed;
+        speed = ObdParser.parseSpeed(await pollCmd('010D')) ?? speed;
       }
       if (isPidSupported(0x04)) {
-        load = ObdParser.parseEngineLoad(await sendReadOnlyCommand('01 04')) ?? load;
+        load = ObdParser.parseEngineLoad(await pollCmd('0104')) ?? load;
       }
       if (isPidSupported(0x11)) {
-        throttle =
-            ObdParser.parseThrottle(await sendReadOnlyCommand('01 11')) ?? throttle;
+        throttle = ObdParser.parseThrottle(await pollCmd('0111')) ?? throttle;
       }
 
       // Medium PIDs rotated across cycles
       switch (_pollCycle % 4) {
         case 0:
           if (isPidSupported(0x05)) {
-            coolant =
-                ObdParser.parseCoolant(await sendReadOnlyCommand('01 05')) ?? coolant;
+            coolant = ObdParser.parseCoolant(await pollCmd('0105')) ?? coolant;
           }
           if (isPidSupported(0x0F)) {
-            iat = ObdParser.parseIat(await sendReadOnlyCommand('01 0F')) ?? iat;
+            iat = ObdParser.parseIat(await pollCmd('010F')) ?? iat;
           }
           break;
         case 1:
           if (isPidSupported(0x10)) {
-            maf = ObdParser.parseMaf(await sendReadOnlyCommand('01 10')) ?? maf;
+            maf = ObdParser.parseMaf(await pollCmd('0110')) ?? maf;
           } else if (isPidSupported(0x0B)) {
-            map = ObdParser.parseMap(await sendReadOnlyCommand('01 0B')) ?? map;
+            map = ObdParser.parseMap(await pollCmd('010B')) ?? map;
           }
-          voltage =
-              ObdParser.parseVoltage(await sendReadOnlyCommand('ATRV')) ?? voltage;
+          voltage = ObdParser.parseVoltage(await pollCmd('ATRV')) ?? voltage;
           break;
         case 2:
           if (isPidSupported(0x06)) {
-            stft = ObdParser.parseFuelTrim(
-                    await sendReadOnlyCommand('01 06'), 0x06) ??
-                stft;
+            stft = ObdParser.parseFuelTrim(await pollCmd('0106'), 0x06) ?? stft;
           }
           if (isPidSupported(0x07)) {
-            ltft = ObdParser.parseFuelTrim(
-                    await sendReadOnlyCommand('01 07'), 0x07) ??
-                ltft;
+            ltft = ObdParser.parseFuelTrim(await pollCmd('0107'), 0x07) ?? ltft;
           }
           break;
         case 3:
           if (isPidSupported(0x0E)) {
-            timing = ObdParser.parseTimingAdvance(
-                    await sendReadOnlyCommand('01 0E')) ??
-                timing;
+            timing =
+                ObdParser.parseTimingAdvance(await pollCmd('010E')) ?? timing;
           }
           if (isPidSupported(0x14)) {
-            o2s1 = ObdParser.parseO2Voltage(
-                    await sendReadOnlyCommand('01 14'), 0x14) ??
-                o2s1;
+            o2s1 = ObdParser.parseO2Voltage(await pollCmd('0114'), 0x14) ?? o2s1;
           }
           if (isPidSupported(0x15)) {
-            o2s2 = ObdParser.parseO2Voltage(
-                    await sendReadOnlyCommand('01 15'), 0x15) ??
-                o2s2;
+            o2s2 = ObdParser.parseO2Voltage(await pollCmd('0115'), 0x15) ?? o2s2;
           }
           break;
       }
@@ -593,22 +980,21 @@ class ObdService {
       if (_pollCycle % 20 == 0) {
         if (isPidSupported(0x1F)) {
           runTime =
-              ObdParser.parseUint16(await sendReadOnlyCommand('01 1F'), 0x1F) ??
-                  runTime;
+              ObdParser.parseUint16(await pollCmd('011F'), 0x1F) ?? runTime;
         }
         if (isPidSupported(0x21)) {
           milDist =
-              ObdParser.parseUint16(await sendReadOnlyCommand('01 21'), 0x21) ??
-                  milDist;
+              ObdParser.parseUint16(await pollCmd('0121'), 0x21) ?? milDist;
         }
         if (isPidSupported(0x31)) {
           clearDist =
-              ObdParser.parseUint16(await sendReadOnlyCommand('01 31'), 0x31) ??
-                  clearDist;
+              ObdParser.parseUint16(await pollCmd('0131'), 0x31) ?? clearDist;
         }
       }
 
       _pollCycle++;
+
+      if (!connectionNotifier.value.isRealHardware || _disposed) return;
 
       final econ = ObdParser.calculateFuelEconomy(
         mafGps: maf,
@@ -659,22 +1045,22 @@ class ObdService {
       return DiagnosticScanResult(scannedAt: DateTime.now());
     }
 
-    final storedRaw = await sendReadOnlyCommand('03');
-    final pendingRaw = await sendReadOnlyCommand('07');
-    final permanentRaw = await sendReadOnlyCommand('0A');
+    final storedRaw = await sendReadOnlyCommand('03', postDelay: _pollDelay);
+    final pendingRaw = await sendReadOnlyCommand('07', postDelay: _pollDelay);
+    final permanentRaw = await sendReadOnlyCommand('0A', postDelay: _pollDelay);
 
-    final ffDtc = await sendReadOnlyCommand('02 02 00');
-    final ffRpm = await sendReadOnlyCommand('02 0C 00');
-    final ffSpeed = await sendReadOnlyCommand('02 0D 00');
-    final ffCoolant = await sendReadOnlyCommand('02 05 00');
-    final ffLoad = await sendReadOnlyCommand('02 04 00');
+    final ffDtc = await sendReadOnlyCommand('020200', postDelay: _pollDelay);
+    final ffRpm = await sendReadOnlyCommand('020C00', postDelay: _pollDelay);
+    final ffSpeed = await sendReadOnlyCommand('020D00', postDelay: _pollDelay);
+    final ffCoolant = await sendReadOnlyCommand('020500', postDelay: _pollDelay);
+    final ffLoad = await sendReadOnlyCommand('020400', postDelay: _pollDelay);
 
-    final readinessRaw = await sendReadOnlyCommand('01 01');
+    final readinessRaw = await sendReadOnlyCommand('0101', postDelay: _pollDelay);
 
-    final vinRaw = await sendReadOnlyCommand('09 02');
-    final calRaw = await sendReadOnlyCommand('09 04');
-    final cvnRaw = await sendReadOnlyCommand('09 06');
-    final protoRaw = await sendReadOnlyCommand('ATDP');
+    final vinRaw = await sendReadOnlyCommand('0902', postDelay: _pollDelay);
+    final calRaw = await sendReadOnlyCommand('0904', postDelay: _pollDelay);
+    final cvnRaw = await sendReadOnlyCommand('0906', postDelay: _pollDelay);
+    final protoRaw = await sendReadOnlyCommand('ATDP', postDelay: _pollDelay);
 
     final stored = ObdParser.parseDtcs(storedRaw, DtcCategory.stored);
     final pending = ObdParser.parseDtcs(pendingRaw, DtcCategory.pending);
@@ -697,7 +1083,7 @@ class ObdService {
         calibrationId: ObdParser.parseCalibrationId(calRaw),
         cvn: ObdParser.parseCvn(cvnRaw),
         protocol: ObdParser.cleanResponse(protoRaw).isEmpty
-            ? 'Auto (ATSP0)'
+            ? protocolPreferenceNotifier.value.shortLabel
             : ObdParser.cleanResponse(protoRaw),
       ),
       scannedAt: DateTime.now(),
@@ -715,10 +1101,17 @@ class ObdService {
       return const [];
     }
 
-    const mids = ['06 01', '06 02', '06 21', '06 31', '06 3B', '06 A1', '06 A2', '06 A3', '06 A4', '06 A5'];
+    const mids = [
+      '0601', '0602', '0621', '0631', '063B',
+      '06A1', '06A2', '06A3', '06A4', '06A5',
+    ];
     final collected = <Mode06TestResult>[];
     for (final cmd in mids) {
-      final raw = await sendReadOnlyCommand(cmd, timeout: const Duration(seconds: 2));
+      final raw = await sendReadOnlyCommand(
+        cmd,
+        timeout: const Duration(milliseconds: 2500),
+        postDelay: _pollDelay,
+      );
       collected.addAll(ObdParser.parseMode06Results(raw));
     }
     return collected;
@@ -773,23 +1166,51 @@ class ObdService {
     _runningVoltCount = 0;
   }
 
-  void _handleUnexpectedDisconnect() {
+  void _handleUnexpectedDisconnect(int epoch) {
     if (_userDisconnected || _disposed || _lastDevice == null) return;
+    if (epoch != _connectionEpoch) return;
+
+    _connectionEpoch++;
     _pollTimer?.cancel();
+    _pollTimer = null;
+    _isInitializing = false;
+    _isPolling = false;
+
+    final pending = _pendingCompleter;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete('');
+    }
+    _pendingCompleter = null;
+    _rxBuffer.clear();
+
+    if (_reconnectAttempts >= _maxReconnectAttempts) {
+      connectionNotifier.value = ObdConnectionStateInfo(
+        mode: ObdConnectionMode.disconnected,
+        deviceName: _lastDevice!.name,
+        deviceAddress: _lastDevice!.address,
+        statusMessage: 'Connection lost — tap to reconnect',
+      );
+      return;
+    }
+
+    final delay = backoffForAttempt(_reconnectAttempts);
+    _reconnectAttempts++;
     connectionNotifier.value = ObdConnectionStateInfo(
       mode: ObdConnectionMode.disconnected,
       deviceName: _lastDevice!.name,
       deviceAddress: _lastDevice!.address,
-      statusMessage: 'Connection lost — retrying...',
+      statusMessage: 'Reconnecting in ${delay.inSeconds}s...',
     );
 
-    if (_reconnectAttempts >= _maxReconnectAttempts) return;
-    final delaySec = math.min(16, 1 << _reconnectAttempts);
-    _reconnectAttempts++;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+    _reconnectTimer = Timer(delay, () {
       if (_userDisconnected || _disposed || _lastDevice == null) return;
-      if (_lastDevice!.isBle) {
+      if (_testTransport != null) {
+        connectTestTransport(
+          deviceName: _lastDevice!.name,
+          deviceAddress: _lastDevice!.address,
+        );
+      } else if (_lastDevice!.isBle) {
         connectBle(_lastDevice!);
       } else {
         connectClassic(_lastDevice!);
@@ -798,13 +1219,24 @@ class ObdService {
   }
 
   Future<void> _stopAllTransports({required bool markUserDisconnected}) async {
+    _connectionEpoch++;
     _userDisconnected = markUserDisconnected;
+    _isInitializing = false;
+    _isPolling = false;
+
     _demoTimer?.cancel();
     _pollTimer?.cancel();
     _reconnectTimer?.cancel();
     _demoTimer = null;
     _pollTimer = null;
     _reconnectTimer = null;
+
+    final pending = _pendingCompleter;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete('');
+    }
+    _pendingCompleter = null;
+    _rxBuffer.clear();
 
     await _classicDataSub?.cancel();
     await _classicConnSub?.cancel();
@@ -816,9 +1248,20 @@ class ObdService {
     _bleNotifySub = null;
     _bleConnSub = null;
 
-    try {
-      await _classic.disconnect();
-    } catch (_) {}
+    await _testDataSub?.cancel();
+    await _testDisconnectSub?.cancel();
+    _testDataSub = null;
+    _testDisconnectSub = null;
+
+    if (_testTransport == null) {
+      try {
+        await _classic.disconnect();
+      } catch (_) {}
+    } else if (markUserDisconnected) {
+      try {
+        await _testTransport.close();
+      } catch (_) {}
+    }
 
     if (_bleDevice != null) {
       try {
@@ -836,6 +1279,7 @@ class ObdService {
     telemetryNotifier.dispose();
     connectionNotifier.dispose();
     supportedPidsNotifier.dispose();
+    protocolPreferenceNotifier.dispose();
     _telemetryController.close();
   }
 }

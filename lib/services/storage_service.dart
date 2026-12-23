@@ -5,6 +5,7 @@ import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import '../models/diagnostic_models.dart';
 import '../models/maintenance_models.dart';
+import 'obd_service.dart';
 
 /// Lightweight offline-first Hive CE storage (single box, JSON records, zero codegen).
 class StorageService {
@@ -17,6 +18,7 @@ class StorageService {
   static const String _kTripHistory = 'trip_history';
   static const String _kBestRuns = 'best_runs';
   static const String _kVoiceAlerts = 'voice_alerts_enabled';
+  static const String _kProtocolPreference = 'obd_protocol_preference';
 
   Box<String>? _box;
   final ValueNotifier<int> dataVersion = ValueNotifier<int>(0);
@@ -86,6 +88,18 @@ class StorageService {
 
   set voiceAlertsEnabled(bool enabled) {
     _write(_kVoiceAlerts, enabled ? 'true' : 'false');
+  }
+
+  ObdProtocolPreference get obdProtocolPreference {
+    final raw = _read(_kProtocolPreference);
+    return ObdProtocolPreference.values.firstWhere(
+      (p) => p.name == raw,
+      orElse: () => ObdProtocolPreference.auto,
+    );
+  }
+
+  set obdProtocolPreference(ObdProtocolPreference preference) {
+    _write(_kProtocolPreference, preference.name);
   }
 
   List<MaintenanceItem> get maintenanceItems {

@@ -364,6 +364,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                // OBD2 Protocol Selector (Civic R16A var.2)
+                ValueListenableBuilder<ObdProtocolPreference>(
+                  valueListenable: widget.obdService.protocolPreferenceNotifier,
+                  builder: (context, selectedPref, _) {
+                    return ValueListenableBuilder<ObdConnectionStateInfo>(
+                      valueListenable: widget.obdService.connectionNotifier,
+                      builder: (context, conn, _) {
+                        return Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: CivicTheme.cardDecoration(
+                            borderColor: CivicTheme.civicBlue.withValues(alpha: 0.4),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'OBD2 PROTOCOL (CIVIC R16A CAN)',
+                                style: CivicTheme.labelEn(
+                                  size: 12,
+                                  color: CivicTheme.civicBlue,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'ضبط بروتوكول Civic var.2 للاتصال المستقر مع Vgate iCar2 BT3.0 (V-LINK).',
+                                textDirection: TextDirection.rtl,
+                                style: CivicTheme.arabic(
+                                  size: 12,
+                                  color: CivicTheme.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: ObdProtocolPreference.values.map((pref) {
+                                  final active = selectedPref == pref;
+                                  return SizedBox(
+                                    height: 48,
+                                    child: ChoiceChip(
+                                      selected: active,
+                                      selectedColor:
+                                          CivicTheme.civicBlue.withValues(alpha: 0.22),
+                                      backgroundColor: CivicTheme.bgObsidian,
+                                      side: BorderSide(
+                                        color: active
+                                            ? CivicTheme.civicBlue
+                                            : CivicTheme.cardBorder,
+                                        width: active ? 1.4 : 1.0,
+                                      ),
+                                      label: Text(
+                                        pref.shortLabel,
+                                        style: CivicTheme.telemetryNumber(
+                                          size: 14,
+                                          color: active
+                                              ? CivicTheme.civicBlue
+                                              : CivicTheme.textSecondary,
+                                        ),
+                                      ),
+                                      onSelected: (isSelected) {
+                                        if (!isSelected) return;
+                                        widget.storage.obdProtocolPreference = pref;
+                                        widget.obdService.setProtocolPreference(pref);
+                                        if (conn.isRealHardware) {
+                                          widget.obdService.reinitializeProtocol();
+                                        }
+                                      },
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Selected: ${selectedPref.displayLabel}'
+                                '${conn.protocol.isNotEmpty ? '  •  Active: ${conn.protocol}' : ''}',
+                                style: CivicTheme.labelEn(
+                                  size: 11.5,
+                                  color: CivicTheme.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
                 // Voice Alerts & Read-Only Safety Summary
                 Container(
                   padding: const EdgeInsets.all(14),
@@ -407,7 +495,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Civic R16A Telemetry v1.0.0 — Strictly Read-Only (No ECU Writes, Offline-First)',
+                              'Civic R16A Telemetry v1.0.1 — Strictly Read-Only (No ECU Writes, Offline-First)',
                               style: CivicTheme.labelEn(
                                 size: 12,
                                 color: CivicTheme.emeraldHealthy,

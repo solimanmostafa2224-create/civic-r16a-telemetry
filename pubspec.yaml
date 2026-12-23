@@ -1,7 +1,7 @@
 name: civic_r16a_telemetry
 description: "Strictly read-only, offline-first OBD2 telemetry & diagnostics app for 2009/2010 Honda Civic 8th Gen (1.6L R16A)."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.14.3

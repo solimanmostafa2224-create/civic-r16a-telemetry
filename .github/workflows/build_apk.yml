@@ -74,21 +74,26 @@ jobs:
         run: flutter build apk --release
 
       - name: Verify APK Signature
-        run: keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | head -n 20
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs --verbose build/app/outputs/flutter-apk/app-release.apk
+          else
+            ls -lh build/app/outputs/flutter-apk/app-release.apk
+          fi
 
-      - name: Publish GitHub Release v1.0.0
+      - name: Publish GitHub Release v1.0.1
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: Civic R16A Telemetry v1.0.0 (Read-Only)
+          tag_name: v1.0.1
+          name: Civic R16A Telemetry v1.0.1 (Read-Only)
           body: |
             Strictly READ-ONLY, offline-first OBD2 telemetry & diagnostics APK for **2009/2010 Honda Civic 8th Gen (1.6L R16A)**.
 
-            ### Highlights
-            - Zero Mode `04` / ECU write commands enforced by `ObdCommandGuard`
-            - Dual-Mode Bluetooth Classic (SPP) + BLE (`flutter_blue_plus`)
-            - Civic Blue / Type-R Red radial gauges (`CustomPainter` + `RepaintBoundary`)
-            - HUD Mirror Mode, Health Score, Battery Verdict, Mode `$06`, Dual-Axis `fl_chart`
-            - Read-Only DTCs (`03`/`07`/`0A`), Freeze Frame (`02`), I/M Readiness (`01 01`), Vehicle Info (`09`)
-            - 260,000 km Maintenance Tracker, Trip Computer (EGP), 0–100 km/h Timer & Local JSON Backup
+            ### v1.0.1 Fixes
+            - Stable Vgate iCar2 BT3.0 (`V-LINK`) SPP handshake & strict `>` prompt-based command queue
+            - Honda Civic `var.2` CAN init sequence (`ATZ → ATE0 → ATL0 → ATS0 → ATH0 → ATAT1 → ATST96`)
+            - Protocol fallback `ATSP6` (CAN 11-bit) → `ATSP7` (CAN 29-bit) → `ATSP0` (Auto) verified via `0100`
+            - Manual Protocol selector (`Auto`, `CAN 11-bit ATSP6`, `CAN 29-bit ATSP7`) in Settings
+            - Resilient polling (never disconnects on `NO DATA`, `?`, `STOPPED`, or PID timeout) + `3s / 5s / 10s` reconnect backoff
           files: build/app/outputs/flutter-apk/app-release.apk
