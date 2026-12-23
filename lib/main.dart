@@ -68,7 +68,7 @@ class _CivicTelemetryAppState extends State<CivicTelemetryApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Civic R16A Telemetry',
+      title: 'My Honda',
       debugShowCheckedModeBanner: false,
       theme: CivicTheme.buildTheme(),
       home: HomeShell(

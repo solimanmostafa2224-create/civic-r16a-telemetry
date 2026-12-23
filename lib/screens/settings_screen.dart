@@ -156,6 +156,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // My Honda Branding Header Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: CivicTheme.cardDecoration(
+                    borderColor: CivicTheme.typeRRed.withValues(alpha: 0.4),
+                  ),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: Image.asset(
+                          'assets/images/civic_emblem.png',
+                          width: 64,
+                          height: 64,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'My Honda',
+                              style: CivicTheme.gaugeOrbitron(
+                                size: 22,
+                                color: CivicTheme.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '2009/2010 Civic 1.6L R16A • Strictly Read-Only',
+                              style: CivicTheme.labelEn(
+                                size: 12,
+                                color: CivicTheme.civicBlue,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: CivicTheme.typeRRed.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: CivicTheme.typeRRed.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Text(
+                          'v1.0.2',
+                          style: CivicTheme.labelEn(
+                            size: 11.5,
+                            color: CivicTheme.typeRRed,
+                            weight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 // 0-100 km/h Timer Card
                 Container(
                   padding: const EdgeInsets.all(14),
@@ -495,7 +560,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Civic R16A Telemetry v1.0.1 — Strictly Read-Only (No ECU Writes, Offline-First)',
+                              'My Honda v1.0.2 — Strictly Read-Only (No ECU Writes, Offline-First)',
                               style: CivicTheme.labelEn(
                                 size: 12,
                                 color: CivicTheme.emeraldHealthy,

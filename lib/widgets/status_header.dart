@@ -142,6 +142,26 @@ class StatusHeader extends StatelessWidget {
               if (constraints.maxWidth >= 520) {
                 return Row(
                   children: [
+                    if (!hudMode) ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: Image.asset(
+                          'assets/images/civic_emblem.png',
+                          width: 30,
+                          height: 30,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'MY HONDA',
+                        style: CivicTheme.gaugeOrbitron(
+                          size: 11.5,
+                          color: CivicTheme.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
                     Flexible(child: statusPill),
                     const SizedBox(width: 8),
                     voltBadge,

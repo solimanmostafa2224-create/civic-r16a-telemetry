@@ -1,4 +1,4 @@
-name: Build & Release Civic R16A Telemetry APK
+name: Build & Release My Honda APK
 
 on:
   push:
@@ -82,18 +82,16 @@ jobs:
             ls -lh build/app/outputs/flutter-apk/app-release.apk
           fi
 
-      - name: Publish GitHub Release v1.0.1
+      - name: Publish GitHub Release v1.0.2
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: Civic R16A Telemetry v1.0.1 (Read-Only)
+          tag_name: v1.0.2
+          name: My Honda v1.0.2 (Read-Only)
           body: |
             Strictly READ-ONLY, offline-first OBD2 telemetry & diagnostics APK for **2009/2010 Honda Civic 8th Gen (1.6L R16A)**.
 
-            ### v1.0.1 Fixes
-            - Stable Vgate iCar2 BT3.0 (`V-LINK`) SPP handshake & strict `>` prompt-based command queue
-            - Honda Civic `var.2` CAN init sequence (`ATZ → ATE0 → ATL0 → ATS0 → ATH0 → ATAT1 → ATST96`)
-            - Protocol fallback `ATSP6` (CAN 11-bit) → `ATSP7` (CAN 29-bit) → `ATSP0` (Auto) verified via `0100`
-            - Manual Protocol selector (`Auto`, `CAN 11-bit ATSP6`, `CAN 29-bit ATSP7`) in Settings
-            - Resilient polling (never disconnects on `NO DATA`, `?`, `STOPPED`, or PID timeout) + `3s / 5s / 10s` reconnect backoff
+            ### v1.0.2 Updates
+            - Rebranded app to **My Honda** with custom red/carbon emblem adaptive launcher icon and dark `#080A0E` splash screen (zero white flash).
+            - Added **My Honda** emblem branding in Settings header and compact landscape dashboard header badge.
+            - Preserved all v1.0.1 Vgate iCar2 BT3.0 (`V-LINK`) SPP stability & Civic `var.2` CAN fixes unchanged.
           files: build/app/outputs/flutter-apk/app-release.apk

@@ -22,7 +22,7 @@
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <application
-        android:label="Civic R16A Telemetry"
+        android:label="My Honda"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
