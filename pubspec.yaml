@@ -1,0 +1,52 @@
+name: civic_r16a_telemetry
+description: "Strictly read-only, offline-first OBD2 telemetry & diagnostics app for 2009/2010 Honda Civic 8th Gen (1.6L R16A)."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  flutter_bluetooth_classic_serial: ^1.3.2
+  flutter_blue_plus: ^2.3.17
+  fl_chart: ^1.3.2
+  flutter_tts: ^4.2.5
+  hive_ce: ^2.26.2
+  hive_ce_flutter: ^2.6.2
+  wakelock_plus: ^1.8.0
+  file_picker: ^13.6.3
+  path_provider: ^2.1.7
+  permission_handler: ^13.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: Orbitron
+      fonts:
+        - asset: assets/fonts/Orbitron-Bold.ttf
+          weight: 700
+    - family: Rajdhani
+      fonts:
+        - asset: assets/fonts/Rajdhani-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Rajdhani-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Rajdhani-Bold.ttf
+          weight: 700
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/Cairo-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Cairo-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Cairo-Bold.ttf
+          weight: 700
