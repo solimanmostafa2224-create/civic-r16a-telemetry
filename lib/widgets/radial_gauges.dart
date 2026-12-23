@@ -6,8 +6,8 @@ import '../theme/civic_theme.dart';
 
 /// Civic 8th Gen Inspired RPM Radial Gauge (0–8000 RPM).
 /// Electric Blue arc transitioning to Type-R Crimson Red at 6800 redline.
-/// Wrapped in [RepaintBoundary] for locked 60fps on 2GB RAM head units.
-class RpmGaugeWidget extends StatelessWidget {
+/// Smoothly interpolates incoming RPM samples (`80ms` easeOut) at 60fps inside [RepaintBoundary].
+class RpmGaugeWidget extends StatefulWidget {
   final double rpm;
   final double size;
   final bool hudMode;
@@ -20,62 +20,111 @@ class RpmGaugeWidget extends StatelessWidget {
   });
 
   @override
+  State<RpmGaugeWidget> createState() => _RpmGaugeWidgetState();
+}
+
+class _RpmGaugeWidgetState extends State<RpmGaugeWidget>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late Animation<double> _rpmAnim;
+  double _currentRpm = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentRpm = widget.rpm.clamp(0.0, 8000.0);
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 80),
+    );
+    _rpmAnim = AlwaysStoppedAnimation<double>(_currentRpm);
+  }
+
+  @override
+  void didUpdateWidget(covariant RpmGaugeWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.rpm.clamp(0.0, 8000.0);
+    if ((next - oldWidget.rpm).abs() > 0.5) {
+      final from = _rpmAnim.value;
+      _rpmAnim = Tween<double>(begin: from, end: next).animate(
+        CurvedAnimation(parent: _controller, curve: Curves.easeOut),
+      );
+      _currentRpm = next;
+      _controller.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final clamped = rpm.clamp(0.0, 8000.0);
-    final isRedline = clamped >= 6800;
+    final size = widget.size;
+    final hudMode = widget.hudMode;
 
     return RepaintBoundary(
       child: SizedBox(
         width: size,
         height: size,
-        child: CustomPaint(
-          painter: _RadialGaugePainter(
-            value: clamped,
-            minValue: 0,
-            maxValue: 8000,
-            redlineValue: 6800,
-            majorSteps: 8,
-            hudMode: hudMode,
-            isTemperature: false,
-          ),
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'RPM',
-                  style: CivicTheme.labelEn(
-                    size: size * 0.068,
-                    color: CivicTheme.textSecondary,
-                    letterSpacing: 2.0,
-                  ),
+        child: AnimatedBuilder(
+          animation: _rpmAnim,
+          builder: (context, _) {
+            final value = _rpmAnim.value.clamp(0.0, 8000.0);
+            final isRedline = value >= 6800;
+
+            return CustomPaint(
+              painter: _RadialGaugePainter(
+                value: value,
+                minValue: 0,
+                maxValue: 8000,
+                redlineValue: 6800,
+                majorSteps: 8,
+                hudMode: hudMode,
+                isTemperature: false,
+              ),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'RPM',
+                      style: CivicTheme.labelEn(
+                        size: size * 0.068,
+                        color: CivicTheme.textSecondary,
+                        letterSpacing: 2.0,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      value.toInt().toString(),
+                      style: CivicTheme.gaugeOrbitron(
+                        size: size * 0.165,
+                        color: isRedline
+                            ? CivicTheme.typeRRed
+                            : (hudMode
+                                ? CivicTheme.civicBlue
+                                : CivicTheme.textPrimary),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isRedline ? 'REDLINE' : 'x1000 r/min',
+                      style: CivicTheme.labelEn(
+                        size: size * 0.056,
+                        color: isRedline
+                            ? CivicTheme.typeRRed
+                            : CivicTheme.civicBlue.withValues(alpha: 0.85),
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  clamped.toInt().toString(),
-                  style: CivicTheme.gaugeOrbitron(
-                    size: size * 0.165,
-                    color: isRedline
-                        ? CivicTheme.typeRRed
-                        : (hudMode
-                            ? CivicTheme.civicBlue
-                            : CivicTheme.textPrimary),
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  isRedline ? 'REDLINE' : 'x1000 r/min',
-                  style: CivicTheme.labelEn(
-                    size: size * 0.056,
-                    color: isRedline
-                        ? CivicTheme.typeRRed
-                        : CivicTheme.civicBlue.withValues(alpha: 0.85),
-                    letterSpacing: 1.0,
-                  ),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ),
     );

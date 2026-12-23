@@ -19,6 +19,7 @@ class StorageService {
   static const String _kBestRuns = 'best_runs';
   static const String _kVoiceAlerts = 'voice_alerts_enabled';
   static const String _kProtocolPreference = 'obd_protocol_preference';
+  static const String _kTimingMode = 'obd_timing_mode';
 
   Box<String>? _box;
   final ValueNotifier<int> dataVersion = ValueNotifier<int>(0);
@@ -100,6 +101,18 @@ class StorageService {
 
   set obdProtocolPreference(ObdProtocolPreference preference) {
     _write(_kProtocolPreference, preference.name);
+  }
+
+  ObdTimingMode get obdTimingMode {
+    final raw = _read(_kTimingMode);
+    return ObdTimingMode.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => ObdTimingMode.fastAtst19,
+    );
+  }
+
+  set obdTimingMode(ObdTimingMode mode) {
+    _write(_kTimingMode, mode.name);
   }
 
   List<MaintenanceItem> get maintenanceItems {

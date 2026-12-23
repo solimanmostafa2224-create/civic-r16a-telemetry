@@ -21,11 +21,16 @@ class ObdCommandGuard {
 
   static const Set<String> _allowedAtCommands = {
     'ATZ',
+    'ATWS',
     'ATE0',
     'ATL0',
     'ATS0',
     'ATH0',
     'ATAT1',
+    'ATAT2',
+    'ATST19',
+    'ATST20',
+    'ATST40',
     'ATST96',
     'ATSP0',
     'ATSP6',
@@ -37,7 +42,12 @@ class ObdCommandGuard {
     'AT@1',
   };
 
-  static final RegExp _mode01Pattern = RegExp(r'^01[0-9A-F]{2}$');
+  /// Allowed read-only CAN multi-PID batch request (`010C` + `010D` + `0111`).
+  static const Set<String> _allowedMultiPidCommands = {
+    '010C0D11',
+  };
+
+  static final RegExp _mode01Pattern = RegExp(r'^01[0-9A-F]{2}1?$');
   static final RegExp _mode02Pattern = RegExp(r'^02[0-9A-F]{2}(?:[0-9A-F]{2})?$');
   static final RegExp _mode06Pattern = RegExp(r'^06[0-9A-F]{2}$');
   static final RegExp _mode09Pattern = RegExp(r'^09[0-9A-F]{2}$');
@@ -57,7 +67,8 @@ class ObdCommandGuard {
     final normalized = normalize(rawCommand);
     if (normalized.isEmpty) return false;
 
-    if (_allowedAtCommands.contains(normalized)) {
+    if (_allowedAtCommands.contains(normalized) ||
+        _allowedMultiPidCommands.contains(normalized)) {
       return true;
     }
 

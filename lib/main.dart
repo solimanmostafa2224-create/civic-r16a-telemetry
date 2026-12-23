@@ -24,7 +24,8 @@ Future<void> main() async {
   await storage.init();
 
   final obdService = ObdService()
-    ..setProtocolPreference(storage.obdProtocolPreference);
+    ..setProtocolPreference(storage.obdProtocolPreference)
+    ..setTimingMode(storage.obdTimingMode);
   final alertService = AlertService();
 
   runApp(

@@ -11,8 +11,10 @@ class ObdParser {
 
   static final RegExp _voltageRegex = RegExp(r'(\d+(?:\.\d+)?)');
   static final RegExp _hexByteRegex = RegExp(r'[0-9A-F]{2}');
+  static final RegExp _isoTpLengthLineRegex = RegExp(r'^[0-9A-F]{3}$');
 
-  /// Strips CR/LF, prompt `>`, noise text, and CAN frame indices (`0:`, `1:`).
+  /// Strips CR/LF, prompt `>`, noise text, ISO-TP length lines (`008`),
+  /// and CAN frame indices (`0:`, `1:`).
   static String cleanResponse(String raw) {
     final upper = raw.toUpperCase();
     final lines = upper
@@ -23,6 +25,7 @@ class ObdParser {
             !l.contains('SEARCHING') &&
             !l.contains('STOPPED') &&
             !l.contains('BUS INIT'))
+        .where((l) => !_isoTpLengthLineRegex.hasMatch(l))
         .map((l) => l.replaceAll(RegExp(r'^[0-9A-F]+:\s*'), ''))
         .toList();
     return lines.join('');
@@ -172,6 +175,47 @@ class ObdParser {
     final p = extractMode01Payload(raw, pid);
     if (p.length < 2) return null;
     return (p[0] * 256) + p[1];
+  }
+
+  /// Parses CAN Multi-PID Mode `01` batch response for `010C0D11`
+  /// (RPM `0C` [2B], Speed `0D` [1B], Throttle `11` [1B]) in any order.
+  /// Returns `null` if no valid PID values were decoded.
+  static ({double? rpm, double? speedKmh, double? throttlePct})?
+      parseMultiPid010C0D11(String raw) {
+    final bytes = extractHexBytes(raw);
+    if (bytes.length < 3) return null;
+
+    final startIdx = bytes.indexOf(0x41);
+    if (startIdx == -1) return null;
+
+    double? rpm;
+    double? speed;
+    double? throttle;
+
+    int i = startIdx + 1;
+    while (i < bytes.length) {
+      final pid = bytes[i];
+      if (pid == 0x0C && i + 2 < bytes.length) {
+        rpm = ((bytes[i + 1] * 256) + bytes[i + 2]) / 4.0;
+        i += 3;
+      } else if (pid == 0x0D && i + 1 < bytes.length) {
+        speed = bytes[i + 1].toDouble();
+        i += 2;
+      } else if (pid == 0x11 && i + 1 < bytes.length) {
+        throttle = (bytes[i + 1] * 100.0) / 255.0;
+        i += 2;
+      } else if (pid == 0x00) {
+        // Ignore ISO-TP trailing zero padding bytes
+        break;
+      } else {
+        i++;
+      }
+    }
+
+    if (rpm == null && speed == null && throttle == null) {
+      return null;
+    }
+    return (rpm: rpm, speedKmh: speed, throttlePct: throttle);
   }
 
   /// Computes fuel consumption for Honda Civic R16A (1.595L gasoline).

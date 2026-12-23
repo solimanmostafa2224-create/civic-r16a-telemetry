@@ -82,16 +82,17 @@ jobs:
             ls -lh build/app/outputs/flutter-apk/app-release.apk
           fi
 
-      - name: Publish GitHub Release v1.0.2
+      - name: Publish GitHub Release v1.0.3
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: My Honda v1.0.2 (Read-Only)
+          tag_name: v1.0.3
+          name: My Honda v1.0.3 (Read-Only)
           body: |
             Strictly READ-ONLY, offline-first OBD2 telemetry & diagnostics APK for **2009/2010 Honda Civic 8th Gen (1.6L R16A)**.
 
-            ### v1.0.2 Updates
-            - Rebranded app to **My Honda** with custom red/carbon emblem adaptive launcher icon and dark `#080A0E` splash screen (zero white flash).
-            - Added **My Honda** emblem branding in Settings header and compact landscape dashboard header badge.
-            - Preserved all v1.0.1 Vgate iCar2 BT3.0 (`V-LINK`) SPP stability & Civic `var.2` CAN fixes unchanged.
+            ### v1.0.3 Performance Upgrades
+            - Fast connect with `SharedPreferences` protocol caching (`ATSP6`/`ATSP7`) and `ATWS` Warm Start on reconnect (`ATZ` fallback).
+            - Aggressive ELM327 timing after protocol lock: `ATAT2` + selectable `Fast (ATST19)`, `Balanced (ATST20)`, `Safe (ATST40)`.
+            - CAN Multi-PID batching probe (`010C0D11` for RPM + Speed + Throttle in 1 round-trip) with automatic single-frame `1` suffix fallback (`010C1`, `010D1`, `01111`).
+            - Zero artificial polling delay + priority tiered polling (Fast tier every cycle, Slow tier every 10 cycles) and smooth 60fps (`80ms`) RPM gauge interpolation.
           files: build/app/outputs/flutter-apk/app-release.apk

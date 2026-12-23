@@ -209,7 +209,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                         child: Text(
-                          'v1.0.2',
+                          'v1.0.3',
                           style: CivicTheme.labelEn(
                             size: 11.5,
                             color: CivicTheme.typeRRed,
@@ -509,6 +509,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   color: CivicTheme.textMuted,
                                 ),
                               ),
+                              const SizedBox(height: 12),
+                              const Divider(),
+                              const SizedBox(height: 10),
+                              ValueListenableBuilder<ObdTimingMode>(
+                                valueListenable: widget.obdService.timingModeNotifier,
+                                builder: (context, timingMode, _) {
+                                  return ValueListenableBuilder<bool>(
+                                    valueListenable:
+                                        widget.obdService.multiPidActiveNotifier,
+                                    builder: (context, multiPid, _) {
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          Text(
+                                            'FAST MODE / ATST RESPONSE TIMEOUT',
+                                            style: CivicTheme.labelEn(
+                                              size: 11.5,
+                                              color: CivicTheme.emeraldHealthy,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 8,
+                                            children: ObdTimingMode.values
+                                                .map((mode) {
+                                              final isSel = timingMode == mode;
+                                              return SizedBox(
+                                                height: 48,
+                                                child: ChoiceChip(
+                                                  selected: isSel,
+                                                  selectedColor: CivicTheme
+                                                      .emeraldHealthy
+                                                      .withValues(alpha: 0.2),
+                                                  backgroundColor:
+                                                      CivicTheme.bgObsidian,
+                                                  side: BorderSide(
+                                                    color: isSel
+                                                        ? CivicTheme
+                                                            .emeraldHealthy
+                                                        : CivicTheme.cardBorder,
+                                                    width: isSel ? 1.4 : 1.0,
+                                                  ),
+                                                  label: Text(
+                                                    mode.label,
+                                                    style: CivicTheme
+                                                        .telemetryNumber(
+                                                      size: 13.5,
+                                                      color: isSel
+                                                          ? CivicTheme
+                                                              .emeraldHealthy
+                                                          : CivicTheme
+                                                              .textSecondary,
+                                                    ),
+                                                  ),
+                                                  onSelected: (selected) {
+                                                    if (!selected) return;
+                                                    widget.storage
+                                                        .obdTimingMode = mode;
+                                                    widget.obdService
+                                                        .setTimingMode(mode);
+                                                    if (conn.isRealHardware) {
+                                                      widget.obdService
+                                                          .applyTimingModeLive();
+                                                    }
+                                                  },
+                                                ),
+                                              );
+                                            }).toList(),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            'Timing: ATAT2 + ${timingMode.command} (${timingMode.approxTimeoutLabel})  •  Fast Tier: '
+                                            '${conn.isRealHardware ? (multiPid ? "CAN Multi-PID (010C0D11)" : "Single-Frame (1 suffix)") : "Auto Probe on Connect"}',
+                                            style: CivicTheme.labelEn(
+                                              size: 11,
+                                              color: CivicTheme.textMuted,
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  );
+                                },
+                              ),
                             ],
                           ),
                         );
@@ -560,7 +646,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'My Honda v1.0.2 — Strictly Read-Only (No ECU Writes, Offline-First)',
+                              'My Honda v1.0.3 — Strictly Read-Only (No ECU Writes, Offline-First)',
                               style: CivicTheme.labelEn(
                                 size: 12,
                                 color: CivicTheme.emeraldHealthy,

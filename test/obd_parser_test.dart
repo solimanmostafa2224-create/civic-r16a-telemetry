@@ -146,5 +146,28 @@ void main() {
       const cvnHex = '49 06 01 A4 B2 9C 1F';
       expect(ObdParser.parseCvn(cvnHex), equals('A4B29C1F'));
     });
+
+    test('parses CAN Multi-PID 010C0D11 responses (ISO-TP & single-line)', () {
+      // ISO-TP multi-frame with standalone 3-digit length header `008`
+      const isoTp = '008\r0: 41 0C 0B B8 0D 3C\r1: 11 26 00 00 00 00 00\r>';
+      final parsedIso = ObdParser.parseMultiPid010C0D11(isoTp);
+      expect(parsedIso, isNotNull);
+      expect(parsedIso!.rpm, closeTo(750.0, 0.01));
+      expect(parsedIso.speedKmh, closeTo(60.0, 0.01));
+      expect(parsedIso.throttlePct, closeTo(14.9, 0.2));
+
+      // Single-line compact/spaced reply
+      final parsedSingle =
+          ObdParser.parseMultiPid010C0D11('41 0C 1F 40 0D 64 11 80\r>');
+      expect(parsedSingle, isNotNull);
+      expect(parsedSingle!.rpm, closeTo(2000.0, 0.01));
+      expect(parsedSingle.speedKmh, closeTo(100.0, 0.01));
+      expect(parsedSingle.throttlePct, closeTo(50.2, 0.2));
+
+      // Unsupported / error responses must return null for fallback
+      expect(ObdParser.parseMultiPid010C0D11('NO DATA\r>'), isNull);
+      expect(ObdParser.parseMultiPid010C0D11('ERROR\r>'), isNull);
+      expect(ObdParser.parseMultiPid010C0D11('?\r>'), isNull);
+    });
   });
 }
